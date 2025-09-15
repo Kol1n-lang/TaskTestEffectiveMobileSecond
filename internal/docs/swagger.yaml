@@ -1,0 +1,314 @@
+definitions:
+  entities.Subscription:
+    properties:
+      created_at:
+        type: string
+      end_date:
+        type: string
+      id:
+        type: string
+      price:
+        type: integer
+      service_name:
+        type: string
+      start_date:
+        type: string
+      updated_at:
+        type: string
+      user_id:
+        type: string
+    type: object
+  entities.SubscriptionSumResult:
+    properties:
+      service_name:
+        type: string
+      total_sum:
+        type: integer
+      user_id:
+        type: string
+    type: object
+  utils.ErrorResponse:
+    properties:
+      error:
+        type: string
+    type: object
+  validators.PostSubscription:
+    properties:
+      end_date:
+        type: string
+      price:
+        type: integer
+      service_name:
+        type: string
+      start_date:
+        type: string
+      user_id:
+        type: string
+    required:
+    - price
+    - service_name
+    - start_date
+    - user_id
+    type: object
+  validators.PutSubscription:
+    properties:
+      end_date:
+        type: string
+      id:
+        type: string
+      price:
+        type: integer
+      service_name:
+        type: string
+      start_date:
+        type: string
+    required:
+    - id
+    type: object
+info:
+  contact: {}
+paths:
+  /api/v1/subscription/calc-subscriptions:
+    get:
+      consumes:
+      - application/json
+      description: Calculate total subscription cost over a given period with optional
+        filters by user ID and service name. If end_date is omitted, start_date is
+        used as end_date
+      parameters:
+      - description: Start period in MM-YYYY format
+        in: query
+        name: start_date
+        required: true
+        type: string
+      - description: End period in MM-YYYY format (defaults to start_date if omitted)
+        in: query
+        name: end_date
+        type: string
+      - description: Filter by user ID
+        in: query
+        name: user_id
+        type: string
+      - description: Filter by service name
+        in: query
+        name: service_name
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Calculated subscription sums
+          schema:
+            items:
+              $ref: '#/definitions/entities.SubscriptionSumResult'
+            type: array
+        "400":
+          description: Invalid date format or missing start_date
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "500":
+          description: Internal server error
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      summary: Calculate subscriptions sum
+      tags:
+      - subscriptions
+  /api/v1/subscription/create-subscription:
+    post:
+      consumes:
+      - application/json
+      description: Create a subscription with service name, price, start date and
+        optional end date
+      parameters:
+      - description: Subscription data
+        in: body
+        name: subscription
+        required: true
+        schema:
+          $ref: '#/definitions/validators.PostSubscription'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: subscription ID
+          schema:
+            type: string
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      summary: Create a new subscription
+      tags:
+      - subscriptions
+  /api/v1/subscription/delete-subscription:
+    delete:
+      consumes:
+      - application/json
+      description: Delete a subscription using its UUID. Returns 204 No Content on
+        success.
+      parameters:
+      - description: Subscription UUID
+        in: query
+        name: subscription_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "204":
+          description: No Content
+        "400":
+          description: Invalid subscription ID
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Subscription not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "422":
+          description: Invalid UUID format
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "500":
+          description: Internal server error
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      summary: Delete a subscription by ID
+      tags:
+      - subscriptions
+  /api/v1/subscription/get-subscription:
+    get:
+      consumes:
+      - application/json
+      description: Retrieve a subscription using its UUID. Returns full subscription
+        details.
+      parameters:
+      - description: Subscription UUID
+        in: query
+        name: subscription_id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Subscription details
+          schema:
+            $ref: '#/definitions/entities.Subscription'
+        "400":
+          description: Invalid subscription ID
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Subscription not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "422":
+          description: Invalid UUID format
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "500":
+          description: Internal server error
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      summary: Get subscription by ID
+      tags:
+      - subscriptions
+  /api/v1/subscription/get-subscriptions-paginated:
+    get:
+      consumes:
+      - application/json
+      description: 'Retrieve subscriptions with pagination. Query params: page (default
+        1), size (default 10)'
+      parameters:
+      - description: Page number
+        in: query
+        name: page
+        type: integer
+      - description: Page size
+        in: query
+        name: size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Paginated subscriptions
+          schema:
+            items:
+              $ref: '#/definitions/entities.Subscription'
+            type: array
+        "500":
+          description: Internal server error
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      summary: Get paginated subscriptions
+      tags:
+      - subscriptions
+  /api/v1/subscription/test:
+    get:
+      consumes:
+      - application/json
+      description: Simple endpoint to check if service is running
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Service working
+          schema:
+            type: string
+        "500":
+          description: Internal server error
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      summary: Test endpoint
+      tags:
+      - subscriptions
+  /api/v1/subscription/update-subscription:
+    put:
+      consumes:
+      - application/json
+      description: Update subscription fields like service name, price, start date,
+        and end date
+      parameters:
+      - description: Subscription data
+        in: body
+        name: subscription
+        required: true
+        schema:
+          $ref: '#/definitions/validators.PutSubscription'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: Updated subscription
+          schema:
+            $ref: '#/definitions/entities.Subscription'
+        "400":
+          description: Invalid request body
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "404":
+          description: Subscription not found
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "422":
+          description: Validation error / invalid date format
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+        "500":
+          description: Internal server error
+          schema:
+            $ref: '#/definitions/utils.ErrorResponse'
+      summary: Update a subscription
+      tags:
+      - subscriptions
+swagger: "2.0"
