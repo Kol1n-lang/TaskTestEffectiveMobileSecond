@@ -60,6 +60,9 @@ func (repo *SubscriptionRepo) InsertSubscription(serviceName string, price int, 
 			return "", err
 		}
 		endDateParse = &parseDate
+		if endDateParse.Before(startDateParse) {
+			return "", errors.New("endDate cannot be before startDate")
+		}
 	} else {
 		endDateParse = &startDateParse
 	}

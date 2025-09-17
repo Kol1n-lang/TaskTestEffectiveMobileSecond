@@ -311,7 +311,10 @@ func (subscriptionRouter *SubscriptionRouter) getSubscriptionsSum(w http.Respons
 		http.Error(w, "invalid end_date format, expected MM-YYYY", http.StatusBadRequest)
 		return
 	}
-
+	if endDate.Before(startDate) {
+		http.Error(w, "end_date cannot be before start_date", http.StatusBadRequest)
+		return
+	}
 	results, err := subscriptionRouter.service.GetSubscriptionsSum(&startDate, &endDate, userID, serviceName)
 	if err != nil {
 		http.Error(w, "failed to calculate subscriptions sum", http.StatusInternalServerError)
