@@ -15,7 +15,7 @@ type PostSubscription struct {
 type PutSubscription struct {
 	ID          string  `json:"id" validate:"required,uuid4"`
 	ServiceName *string `json:"service_name"`
-	Price       *int    `json:"price" validate:"gt=0"`
+	Price       *int    `json:"price"`
 	StartDate   *string `json:"start_date"`
 	EndDate     *string `json:"end_date"`
 }

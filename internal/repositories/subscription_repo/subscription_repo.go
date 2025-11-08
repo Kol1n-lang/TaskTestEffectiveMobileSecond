@@ -6,11 +6,20 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
+	"github.com/Masterminds/squirrel"
 	"go.uber.org/zap"
 )
+
+type SubscriptionRepoInterface interface {
+	InsertSubscription(serviceName string, price int, userID string, startDate string, endDate *string) (string, error)
+	DeleteSubscriptionByUUID(subscriptionUUID string) error
+	GetSubscriptionByUUID(subscriptionUUID string) (*entities.Subscription, error)
+	UpdateSubscription(subscription *validators.PutSubscription) (*entities.Subscription, error)
+	GetSubscriptions(limit, offset int) ([]entities.Subscription, error)
+	GetSubscriptionsSum(startDate, endDate *time.Time, userID, serviceName string) ([]entities.SubscriptionSumResult, error)
+}
 
 type SubscriptionRepo struct {
 	db     *sql.DB
@@ -30,19 +39,17 @@ func (repo *SubscriptionRepo) InsertSubscription(serviceName string, price int, 
 		zap.String("user_id", userID),
 	)
 
-	_, err := repo.db.Exec(`
-        INSERT INTO services (name)
-        VALUES ($1)
-        ON CONFLICT (name) DO NOTHING
-    `, serviceName)
-	if err != nil {
-		repo.logger.Error("Failed to insert service", zap.Error(err))
-		return "", err
-	}
+	err := squirrel.Insert("services").
+		Columns("name").
+		Values(serviceName).
+		PlaceholderFormat(squirrel.Dollar).
+		Suffix("ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id").
+		RunWith(repo.db).
+		QueryRow().
+		Scan(&serviceID)
 
-	err = repo.db.QueryRow(`SELECT id FROM services WHERE name = $1`, serviceName).Scan(&serviceID)
 	if err != nil {
-		repo.logger.Error("Failed to select service ID", zap.Error(err))
+		repo.logger.Error("Failed to upsert service", zap.Error(err))
 		return "", err
 	}
 
@@ -68,41 +75,62 @@ func (repo *SubscriptionRepo) InsertSubscription(serviceName string, price int, 
 	}
 
 	var subscriptionID string
-	err = repo.db.QueryRow(`
-        INSERT INTO subscriptions (service_id, price, user_id, start_date, end_date)
-        VALUES ($1, $2, $3, $4, $5)
-        RETURNING id
-    `, serviceID, price, userID, startDateParse, endDateParse).Scan(&subscriptionID)
+	err = squirrel.Insert("subscriptions").
+		Columns("service_id", "price", "user_id", "start_date", "end_date").
+		Values(serviceID, price, userID, startDateParse, endDateParse).
+		PlaceholderFormat(squirrel.Dollar).
+		Suffix("RETURNING id").
+		RunWith(repo.db).
+		QueryRow().
+		Scan(&subscriptionID)
+
 	if err != nil {
 		repo.logger.Error("Failed to insert subscription", zap.Error(err))
 		return "", err
 	}
 
-	repo.logger.Info("Subscription created", zap.String("subscription_id", subscriptionID))
+	repo.logger.Info("Subscription created",
+		zap.String("subscription_id", subscriptionID),
+		zap.String("service_id", serviceID),
+	)
 	return subscriptionID, nil
 }
 
 func (repo *SubscriptionRepo) DeleteSubscriptionByUUID(subscriptionUUID string) error {
 	repo.logger.Debug("Deleting subscription from DB", zap.String("subscription_id", subscriptionUUID))
 
-	res, err := repo.db.Exec(`DELETE FROM subscriptions WHERE id = $1`, subscriptionUUID)
+	deleteQuery := squirrel.Delete("subscriptions").
+		Where(squirrel.Eq{"id": subscriptionUUID}).
+		PlaceholderFormat(squirrel.Dollar)
+
+	sqlQuery, args, _ := deleteQuery.ToSql()
+	repo.logger.Debug("Generated DELETE query",
+		zap.String("sql", sqlQuery),
+		zap.Any("args", args))
+
+	result, err := deleteQuery.RunWith(repo.db).Exec()
 	if err != nil {
-		repo.logger.Error("Failed to execute DELETE", zap.String("subscription_id", subscriptionUUID), zap.Error(err))
+		repo.logger.Error("Failed to execute DELETE",
+			zap.String("subscription_id", subscriptionUUID),
+			zap.Error(err))
 		return fmt.Errorf("internal server error")
 	}
 
-	rowsAffected, err := res.RowsAffected()
+	rowsAffected, err := result.RowsAffected()
 	if err != nil {
 		repo.logger.Error("Failed to get rows affected", zap.Error(err))
 		return fmt.Errorf("internal server error")
 	}
 
 	if rowsAffected == 0 {
-		repo.logger.Warn("Subscription not found in DB", zap.String("subscription_id", subscriptionUUID))
+		repo.logger.Warn("Subscription not found in DB",
+			zap.String("subscription_id", subscriptionUUID))
 		return sql.ErrNoRows
 	}
 
-	repo.logger.Info("Subscription deleted from DB", zap.String("subscription_id", subscriptionUUID))
+	repo.logger.Info("Subscription deleted from DB",
+		zap.String("subscription_id", subscriptionUUID),
+		zap.Int64("rows_affected", rowsAffected))
 	return nil
 }
 
@@ -110,14 +138,29 @@ func (repo *SubscriptionRepo) GetSubscriptionByUUID(subscriptionUUID string) (*e
 	repo.logger.Debug("Fetching subscription from DB", zap.String("subscription_id", subscriptionUUID))
 
 	var subscription entities.Subscription
-	err := repo.db.QueryRow(`
-        SELECT subscriptions_table.id, services_table.name, subscriptions_table.price, subscriptions_table.user_id,
-               subscriptions_table.start_date, subscriptions_table.end_date,
-               subscriptions_table.created_at, subscriptions_table.updated_at
-        FROM subscriptions AS subscriptions_table
-        JOIN services AS services_table ON subscriptions_table.service_id = services_table.id
-        WHERE subscriptions_table.id = $1
-    `, subscriptionUUID).Scan(
+
+	query := squirrel.StatementBuilder.
+		Select(
+			"s.id",
+			"sv.name",
+			"s.price",
+			"s.user_id",
+			"s.start_date",
+			"s.end_date",
+			"s.created_at",
+			"s.updated_at",
+		).
+		From("subscriptions s").
+		Join("services sv ON s.service_id = sv.id").
+		Where(squirrel.Eq{"s.id": subscriptionUUID}).
+		PlaceholderFormat(squirrel.Dollar)
+
+	sqlQuery, args, _ := query.ToSql()
+	repo.logger.Debug("Generated SELECT query",
+		zap.String("sql", sqlQuery),
+		zap.Any("args", args))
+
+	err := query.RunWith(repo.db).QueryRow().Scan(
 		&subscription.ID,
 		&subscription.ServiceName,
 		&subscription.Price,
@@ -127,6 +170,7 @@ func (repo *SubscriptionRepo) GetSubscriptionByUUID(subscriptionUUID string) (*e
 		&subscription.CreatedAt,
 		&subscription.UpdatedAt,
 	)
+
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			repo.logger.Warn("Subscription not found", zap.String("subscription_id", subscriptionUUID))
@@ -144,43 +188,46 @@ func (repo *SubscriptionRepo) UpdateSubscription(subscription *validators.PutSub
 	repo.logger.Debug("Updating subscription", zap.String("subscription_id", subscription.ID))
 
 	var serviceID string
+	var err error
 
 	if subscription.ServiceName != nil {
-		err := repo.db.QueryRow(`
-            INSERT INTO services (name)
-            VALUES ($1)
-            ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-            RETURNING id
-        `, *subscription.ServiceName).Scan(&serviceID)
-		if err != nil {
-			repo.logger.Error("Failed to insert/get service", zap.Error(err))
-			return nil, fmt.Errorf("internal server error")
-		}
+		err = squirrel.Insert("services").
+			Columns("name").
+			Values(*subscription.ServiceName).
+			PlaceholderFormat(squirrel.Dollar).
+			Suffix("ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id").
+			RunWith(repo.db).
+			QueryRow().
+			Scan(&serviceID)
 	} else {
-		err := repo.db.QueryRow(`
-            SELECT service_id
-            FROM subscriptions
-            WHERE id = $1
-        `, subscription.ID).Scan(&serviceID)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				repo.logger.Warn("Subscription not found", zap.String("subscription_id", subscription.ID))
-				return nil, sql.ErrNoRows
-			}
-			repo.logger.Error("Failed to fetch service_id", zap.Error(err))
-			return nil, fmt.Errorf("internal server error")
-		}
+		err = squirrel.Select("service_id").
+			From("subscriptions").
+			Where(squirrel.Eq{"id": subscription.ID}).
+			PlaceholderFormat(squirrel.Dollar).
+			RunWith(repo.db).
+			QueryRow().
+			Scan(&serviceID)
 	}
 
-	var parsedStartDate *time.Time
-	var parsedEndDate *time.Time
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			repo.logger.Warn("Subscription not found", zap.String("subscription_id", subscription.ID))
+			return nil, sql.ErrNoRows
+		}
+		repo.logger.Error("Failed to get service_id", zap.Error(err))
+		return nil, fmt.Errorf("internal server error")
+	}
+
+	var parsedStartDate, parsedEndDate interface{}
 
 	if subscription.StartDate != nil {
 		startDate, err := time.Parse("01-2006", *subscription.StartDate)
 		if err != nil {
 			return nil, fmt.Errorf("invalid start_date format, expected MM-YYYY")
 		}
-		parsedStartDate = &startDate
+		parsedStartDate = startDate
+	} else {
+		parsedStartDate = nil
 	}
 
 	if subscription.EndDate != nil {
@@ -188,38 +235,62 @@ func (repo *SubscriptionRepo) UpdateSubscription(subscription *validators.PutSub
 		if err != nil {
 			return nil, fmt.Errorf("invalid end_date format, expected MM-YYYY")
 		}
-		parsedEndDate = &endDate
+		parsedEndDate = endDate
+	} else {
+		parsedEndDate = nil
 	}
 
-	query := `
-        UPDATE subscriptions AS subscriptions_table
-        SET 
-            price      = COALESCE($1, subscriptions_table.price),
-            start_date = COALESCE($2, subscriptions_table.start_date),
-            end_date   = COALESCE($3, subscriptions_table.end_date),
-            service_id = $4,
-            updated_at = now()
-        FROM services AS services_table
-        WHERE subscriptions_table.id = $5
-          AND services_table.id = subscriptions_table.service_id
-        RETURNING subscriptions_table.id,
-                  services_table.name,
-                  subscriptions_table.price,
-                  subscriptions_table.user_id,
-                  subscriptions_table.start_date,
-                  subscriptions_table.end_date,
-                  subscriptions_table.created_at,
-                  subscriptions_table.updated_at
-    `
+	updateBuilder := squirrel.Update("subscriptions").
+		Set("service_id", serviceID).
+		Set("updated_at", squirrel.Expr("now()")).
+		Where(squirrel.Eq{"id": subscription.ID}).
+		PlaceholderFormat(squirrel.Dollar)
+
+	if subscription.Price != nil {
+		updateBuilder = updateBuilder.Set("price", *subscription.Price)
+	}
+	if parsedStartDate != nil {
+		updateBuilder = updateBuilder.Set("start_date", parsedStartDate)
+	}
+	if parsedEndDate != nil {
+		updateBuilder = updateBuilder.Set("end_date", parsedEndDate)
+	}
 
 	var updated entities.Subscription
-	err := repo.db.QueryRow(query,
-		subscription.Price,
-		parsedStartDate,
-		parsedEndDate,
-		serviceID,
-		subscription.ID,
-	).Scan(
+
+	returningQuery := squirrel.Select(
+		"s.id",
+		"sv.name",
+		"s.price",
+		"s.user_id",
+		"s.start_date",
+		"s.end_date",
+		"s.created_at",
+		"s.updated_at",
+	).
+		From("subscriptions s").
+		Join("services sv ON s.service_id = sv.id").
+		Where(squirrel.Eq{"s.id": subscription.ID}).
+		PlaceholderFormat(squirrel.Dollar)
+
+	tx, err := repo.db.Begin()
+	if err != nil {
+		repo.logger.Error("Failed to begin transaction", zap.Error(err))
+		return nil, fmt.Errorf("internal server error")
+	}
+	defer tx.Rollback()
+
+	_, err = updateBuilder.RunWith(tx).Exec()
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			repo.logger.Warn("Subscription not found for update", zap.String("subscription_id", subscription.ID))
+			return nil, sql.ErrNoRows
+		}
+		repo.logger.Error("Failed to update subscription", zap.Error(err))
+		return nil, fmt.Errorf("internal server error")
+	}
+
+	err = returningQuery.RunWith(tx).QueryRow().Scan(
 		&updated.ID,
 		&updated.ServiceName,
 		&updated.Price,
@@ -230,11 +301,12 @@ func (repo *SubscriptionRepo) UpdateSubscription(subscription *validators.PutSub
 		&updated.UpdatedAt,
 	)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			repo.logger.Warn("Subscription not found", zap.String("subscription_id", subscription.ID))
-			return nil, sql.ErrNoRows
-		}
-		repo.logger.Error("Failed to update subscription", zap.Error(err))
+		repo.logger.Error("Failed to fetch updated subscription", zap.Error(err))
+		return nil, fmt.Errorf("internal server error")
+	}
+
+	if err = tx.Commit(); err != nil {
+		repo.logger.Error("Failed to commit transaction", zap.Error(err))
 		return nil, fmt.Errorf("internal server error")
 	}
 
@@ -248,30 +320,33 @@ func (repo *SubscriptionRepo) GetSubscriptions(limit, offset int) ([]entities.Su
 		zap.Int("offset", offset),
 	)
 
-	rows, err := repo.db.Query(`
-		SELECT subscriptions_table.id,
-		       services_table.name,
-		       subscriptions_table.price,
-		       subscriptions_table.user_id,
-		       subscriptions_table.start_date,
-		       subscriptions_table.end_date,
-		       subscriptions_table.created_at,
-		       subscriptions_table.updated_at
-		FROM subscriptions AS subscriptions_table
-		JOIN services AS services_table ON subscriptions_table.service_id = services_table.id
-		ORDER BY subscriptions_table.created_at DESC
-		LIMIT $1 OFFSET $2
-	`, limit, offset)
+	query := squirrel.Select(
+		"s.id",
+		"sv.name",
+		"s.price",
+		"s.user_id",
+		"s.start_date",
+		"s.end_date",
+		"s.created_at",
+		"s.updated_at",
+	).
+		From("subscriptions s").
+		Join("services sv ON s.service_id = sv.id").
+		OrderBy("s.created_at DESC").
+		Limit(uint64(limit)).
+		Offset(uint64(offset)).
+		PlaceholderFormat(squirrel.Dollar)
+
+	rows, err := query.RunWith(repo.db).Query()
 	if err != nil {
 		repo.logger.Error("Failed to fetch subscriptions list", zap.Error(err))
 		return nil, fmt.Errorf("internal server error")
 	}
-	defer func(rows *sql.Rows) {
-		err := rows.Close()
-		if err != nil {
+	defer func() {
+		if err := rows.Close(); err != nil {
 			repo.logger.Warn("Failed to close rows", zap.Error(err))
 		}
-	}(rows)
+	}()
 
 	var subscriptions []entities.Subscription
 	for rows.Next() {
@@ -304,69 +379,76 @@ func (repo *SubscriptionRepo) GetSubscriptions(limit, offset int) ([]entities.Su
 
 func (repo *SubscriptionRepo) GetSubscriptionsSum(startDate, endDate *time.Time, userID, serviceName string) ([]entities.SubscriptionSumResult, error) {
 	repo.logger.Debug("Calculating subscriptions sum in Postgres",
-		zap.Time("start_date", *startDate),
-		zap.Time("end_date", *endDate),
+		zap.Timep("start_date", startDate),
+		zap.Timep("end_date", endDate),
 		zap.String("user_id", userID),
 		zap.String("service_name", serviceName),
 	)
 
-	var queryBuilder strings.Builder
-	args := []interface{}{*startDate, *endDate}
-	argIndex := 3 // начнем с 3, так как первые два placeholders уже заняты
-
-	queryBuilder.WriteString(`
-		SELECT 
-			subscriptions.user_id,
-			services.name,
-			SUM(
-				subscriptions.price *
-				(
-					EXTRACT(YEAR FROM age(LEAST(subscriptions.end_date, $2), GREATEST(subscriptions.start_date, $1))) * 12 +
-					EXTRACT(MONTH FROM age(LEAST(subscriptions.end_date, $2), GREATEST(subscriptions.start_date, $1))) + 1
-				)
-			) AS total_sum
-		FROM subscriptions
-		JOIN services ON subscriptions.service_id = services.id
-		WHERE subscriptions.start_date <= $2
-		  AND subscriptions.end_date >= $1
-	`)
+	query := squirrel.Select(
+		"subscriptions.user_id",
+		"services.name",
+		`SUM(
+                subscriptions.price * (
+                    EXTRACT(YEAR FROM age(LEAST(subscriptions.end_date, $1), GREATEST(subscriptions.start_date, $2))) * 12 +
+                    EXTRACT(MONTH FROM age(LEAST(subscriptions.end_date, $1), GREATEST(subscriptions.start_date, $2))) + 1
+                )
+            ) AS total_sum`,
+	).
+		From("subscriptions").
+		Join("services ON subscriptions.service_id = services.id").
+		Where(squirrel.Expr("subscriptions.start_date <= ?", endDate)).
+		Where(squirrel.Expr("subscriptions.end_date >= ?", startDate)).
+		GroupBy("subscriptions.user_id", "services.name").
+		PlaceholderFormat(squirrel.Dollar)
 
 	if userID != "" {
-		queryBuilder.WriteString(fmt.Sprintf(" AND subscriptions.user_id = $%d", argIndex))
-		args = append(args, userID)
-		argIndex++
+		query = query.Where(squirrel.Eq{"subscriptions.user_id": userID})
 	}
 	if serviceName != "" {
-		queryBuilder.WriteString(fmt.Sprintf(" AND services.name = $%d", argIndex))
-		args = append(args, serviceName)
-		argIndex++
+		query = query.Where(squirrel.Eq{"services.name": serviceName})
 	}
 
-	queryBuilder.WriteString(" GROUP BY subscriptions.user_id, services.name")
+	// Получаем SQL и аргументы
+	sqlQuery, args, err := query.ToSql()
+	if err != nil {
+		repo.logger.Error("Failed to build query", zap.Error(err))
+		return nil, fmt.Errorf("internal server error")
+	}
 
-	rows, err := repo.db.Query(queryBuilder.String(), args...)
+	repo.logger.Debug("Generated SQL query", zap.String("sql", sqlQuery), zap.Any("args", args))
+
+	rows, err := repo.db.Query(sqlQuery, args...)
 	if err != nil {
 		repo.logger.Error("Failed to execute sum query", zap.Error(err))
 		return nil, fmt.Errorf("internal server error")
 	}
-	defer func(rows *sql.Rows) {
-		err := rows.Close()
-		if err != nil {
+	defer func() {
+		if err := rows.Close(); err != nil {
 			repo.logger.Warn("Failed to close rows", zap.Error(err))
 		}
-	}(rows)
+	}()
 
 	var results []entities.SubscriptionSumResult
 	for rows.Next() {
 		var result entities.SubscriptionSumResult
 		var svc string
+
 		if err := rows.Scan(&result.UserID, &svc, &result.TotalSum); err != nil {
 			repo.logger.Error("Failed to scan sum result", zap.Error(err))
 			return nil, fmt.Errorf("internal server error")
 		}
+
 		result.ServiceName = &svc
 		results = append(results, result)
 	}
 
+	if err = rows.Err(); err != nil {
+		repo.logger.Error("Row iteration error", zap.Error(err))
+		return nil, fmt.Errorf("internal server error")
+	}
+
+	repo.logger.Info("Subscriptions sum calculated successfully",
+		zap.Int("results_count", len(results)))
 	return results, nil
 }

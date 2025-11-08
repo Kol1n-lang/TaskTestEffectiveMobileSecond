@@ -12,6 +12,15 @@ import (
 	"go.uber.org/zap"
 )
 
+type SubscriptionServiceInterface interface {
+	PostSubscription(subscription *validators.PostSubscription) (string, error)
+	DeleteSubscription(subscriptionUUID string) error
+	GetSubscription(subscriptionUUID string) (*entities.Subscription, error)
+	PutSubscription(subscription *validators.PutSubscription) (*entities.Subscription, error)
+	GetSubscriptionsPaginated(page, size int) ([]entities.Subscription, error)
+	GetSubscriptionsSum(startDate, endDate *time.Time, userID, serviceName string) ([]entities.SubscriptionSumResult, int, error)
+}
+
 type SubscriptionService struct {
 	repo   subscription_repo.SubscriptionRepoInterface
 	logger *zap.Logger
@@ -117,7 +126,7 @@ func (service *SubscriptionService) GetSubscriptionsPaginated(page, size int) ([
 	return subscriptions, nil
 }
 
-func (service *SubscriptionService) GetSubscriptionsSum(startDate, endDate *time.Time, userID, serviceName string) ([]entities.SubscriptionSumResult, error) {
+func (service *SubscriptionService) GetSubscriptionsSum(startDate, endDate *time.Time, userID, serviceName string) ([]entities.SubscriptionSumResult, int, error) {
 	service.logger.Debug("Calculating subscriptions sum",
 		zap.String("user_id", userID),
 		zap.String("service_name", serviceName),
@@ -128,11 +137,18 @@ func (service *SubscriptionService) GetSubscriptionsSum(startDate, endDate *time
 	results, err := service.repo.GetSubscriptionsSum(startDate, endDate, userID, serviceName)
 	if err != nil {
 		service.logger.Error("Failed to calculate subscriptions sum", zap.Error(err))
-		return nil, err
+		return nil, 0, err
+	}
+
+	totalSum := 0
+	for _, result := range results {
+		totalSum += result.TotalSum
 	}
 
 	service.logger.Info("Subscriptions sum calculated successfully",
 		zap.Int("count", len(results)),
+		zap.Int("total_sum", totalSum),
 	)
-	return results, nil
+
+	return results, totalSum, nil
 }

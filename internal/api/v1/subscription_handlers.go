@@ -276,7 +276,7 @@ func (subscriptionRouter *SubscriptionRouter) getSubscriptions(w http.ResponseWr
 }
 
 // @Summary Calculate subscriptions sum
-// @Description Calculate total subscription cost over a given period with optional filters by user ID and service name. If end_date is omitted, start_date is used as end_date
+// @Description Calculate total subscription costs for a given period with optional filtering. Returns detailed breakdown and total sum.
 // @Tags subscriptions
 // @Accept json
 // @Produce json
@@ -284,8 +284,9 @@ func (subscriptionRouter *SubscriptionRouter) getSubscriptions(w http.ResponseWr
 // @Param end_date query string false "End period in MM-YYYY format (defaults to start_date if omitted)"
 // @Param user_id query string false "Filter by user ID"
 // @Param service_name query string false "Filter by service name"
-// @Success 200 {array} entities.SubscriptionSumResult "Calculated subscription sums"
-// @Failure 400 {object} utils.ErrorResponse "Invalid date format or missing start_date"
+// @Success 200 {object} map[string]interface{} "Subscription calculation results"
+// @Success 200 {object} entities.SubscriptionsSumResponse "Subscription calculation results"
+// @Failure 400 {object} utils.ErrorResponse "Invalid date format, missing start_date, or end_date before start_date"
 // @Failure 500 {object} utils.ErrorResponse "Internal server error"
 // @Router /api/v1/subscription/calc-subscriptions [get]
 func (subscriptionRouter *SubscriptionRouter) getSubscriptionsSum(w http.ResponseWriter, r *http.Request) {
@@ -315,14 +316,20 @@ func (subscriptionRouter *SubscriptionRouter) getSubscriptionsSum(w http.Respons
 		http.Error(w, "end_date cannot be before start_date", http.StatusBadRequest)
 		return
 	}
-	results, err := subscriptionRouter.service.GetSubscriptionsSum(&startDate, &endDate, userID, serviceName)
+
+	results, totalSum, err := subscriptionRouter.service.GetSubscriptionsSum(&startDate, &endDate, userID, serviceName)
 	if err != nil {
 		http.Error(w, "failed to calculate subscriptions sum", http.StatusInternalServerError)
 		return
 	}
 
+	response := map[string]interface{}{
+		"results":   results,
+		"total_sum": totalSum,
+	}
+
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(results); err != nil {
+	if err := json.NewEncoder(w).Encode(response); err != nil {
 		http.Error(w, "failed to encode response", http.StatusInternalServerError)
 	}
 }
